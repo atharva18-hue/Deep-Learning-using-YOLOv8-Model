@@ -1,12 +1,18 @@
 import os, time, logging, tempfile
 import cv2 as cv
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 import streamlit as st
 from ultralytics import YOLO
 
 
 
 MODEL_DIR = './runs/detect/train/weights/best.pt'
+
+# Uploads are read fully into memory (videos) or decoded at once (images),
+# so cap them before any bytes are consumed — a multi-GB upload would
+# otherwise exhaust the server's memory.
+MAX_UPLOAD_MB = 100
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 
 # A fresh clone has no logs/ directory, and logging.basicConfig with a
 # filename raises FileNotFoundError if the parent directory is missing.
@@ -19,7 +25,6 @@ logging.basicConfig(
             level=logging.INFO, 
             format='%(asctime)s:%(levelname)s:%(name)s:%(message)s'
         )
-
 def main():
     # load a model
     global model
@@ -45,16 +50,43 @@ def main():
     uploaded_file = st.file_uploader("Upload an image", type=['jpg', 'jpeg', 'png', 'mp4'])
 
     if uploaded_file:
-        if uploaded_file.type.startswith('image'):
+        # Reject oversized uploads before reading them into memory, and
+        # report unsupported types instead of silently doing nothing.
+        # uploaded_file.type can be None for some browsers, so guard it.
+        mime_type = uploaded_file.type or ""
+        if uploaded_file.size > MAX_UPLOAD_BYTES:
+            st.error(
+                f"File is too large ({uploaded_file.size / (1024 * 1024):.1f} MB). "
+                f"Uploads are limited to {MAX_UPLOAD_MB} MB."
+            )
+        elif mime_type.startswith('image'):
             inference_images(uploaded_file)
-        
-        if uploaded_file.type.startswith('video'):
+        elif mime_type.startswith('video'):
             inference_video(uploaded_file)
+        else:
+            st.error(
+                f"Unsupported file type: {mime_type or 'unknown'}. "
+                "Upload a JPG, PNG or MP4 file."
+            )
 
 def inference_images(uploaded_file):
-    image = Image.open(uploaded_file)
-     # predict the image
-    predict = model.predict(image)
+    try:
+        image = Image.open(uploaded_file)
+        # Force the decode now: a corrupt file must fail here with a clear
+        # message, not deep inside model.predict.
+        image.load()
+    except (UnidentifiedImageError, OSError) as e:
+        st.error(f"Could not read the uploaded image: {e}")
+        logging.warning("Rejected unreadable image upload: %s", e)
+        return
+
+    try:
+        # predict the image
+        predict = model.predict(image)
+    except Exception as e:
+        st.error(f"Detection failed: {e}")
+        logging.exception("Detection failed on uploaded image")
+        return
 
     # plot boxes
     boxes = predict[0].boxes
