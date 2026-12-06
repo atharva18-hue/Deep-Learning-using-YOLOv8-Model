@@ -25,6 +25,17 @@ logging.basicConfig(
             level=logging.INFO, 
             format='%(asctime)s:%(levelname)s:%(name)s:%(message)s'
         )
+@st.cache_resource
+def load_model():
+    """Load the YOLO weights once and reuse them across Streamlit reruns.
+
+    Streamlit re-executes this script on every interaction, so constructing
+    YOLO(MODEL_DIR) in main() reloaded the weights on every click — slow
+    and wasteful. cache_resource keeps one loaded model for the session.
+    """
+    return YOLO(MODEL_DIR)
+
+
 def main():
     # load a model
     global model
@@ -34,7 +45,7 @@ def main():
             "Train the model first (see README) or place best.pt there."
         )
         st.stop()
-    model = YOLO(MODEL_DIR)
+    model = load_model()
 
     st.sidebar.header("**Animal Classes**")
 
@@ -86,6 +97,13 @@ def inference_images(uploaded_file):
     except Exception as e:
         st.error(f"Detection failed: {e}")
         logging.exception("Detection failed on uploaded image")
+        return
+
+    # model.predict can return an empty list (e.g. an unreadable frame
+    # slipped through); indexing predict[0] would raise IndexError.
+    if not predict:
+        st.error("Detection returned no results.")
+        logging.warning("Model returned no predictions for uploaded image")
         return
 
     # plot boxes
